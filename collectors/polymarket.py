@@ -178,40 +178,44 @@ def fetch_markets() -> int:
     init_db()
 
     all_markets: list[dict] = []
-    offset = 0
 
-    while True:
-        params = {
-            "limit": PAGE_SIZE,
-            "offset": offset,
-            "order": "startDate",
-            "ascending": "false",
-            "active": "false",
-        }
-        try:
-            resp = requests.get(GAMMA_URL, params=params, timeout=30)
-        except requests.RequestException as exc:
-            logger.warning("Polymarket request error at offset=%d: %s", offset, exc)
-            break
+    # Fetch both active (open) and inactive (resolved/closed) markets.
+    # Two passes are needed because the Gamma API's `active` param is exclusive.
+    for active_flag in ("true", "false"):
+        offset = 0
+        while True:
+            params = {
+                "limit": PAGE_SIZE,
+                "offset": offset,
+                "order": "startDate",
+                "ascending": "false",
+                "active": active_flag,
+            }
+            try:
+                resp = requests.get(GAMMA_URL, params=params, timeout=30)
+            except requests.RequestException as exc:
+                logger.warning(
+                    "Polymarket request error (active=%s, offset=%d): %s",
+                    active_flag, offset, exc,
+                )
+                break
 
-        if not resp.ok:
-            logger.warning(
-                "Polymarket HTTP %s at offset=%d: %s",
-                resp.status_code,
-                offset,
-                resp.text[:200],
-            )
-            break
+            if not resp.ok:
+                logger.warning(
+                    "Polymarket HTTP %s (active=%s, offset=%d): %s",
+                    resp.status_code, active_flag, offset, resp.text[:200],
+                )
+                break
 
-        page = resp.json()
-        if not isinstance(page, list):
-            logger.warning("Unexpected Polymarket response type: %s", type(page))
-            break
+            page = resp.json()
+            if not isinstance(page, list):
+                logger.warning("Unexpected Polymarket response type: %s", type(page))
+                break
 
-        all_markets.extend(page)
-        if len(page) < PAGE_SIZE:
-            break
-        offset += PAGE_SIZE
+            all_markets.extend(page)
+            if len(page) < PAGE_SIZE:
+                break
+            offset += PAGE_SIZE
 
     # Filter for London temperature markets
     london_markets = [

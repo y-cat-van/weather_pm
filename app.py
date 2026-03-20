@@ -34,16 +34,19 @@ if st.sidebar.button("Fetch Actual Temps (ASOS)"):
     with st.spinner("Fetching ASOS data..."):
         n = fetch_asos(start_date.isoformat(), end_date.isoformat())
     st.sidebar.success(f"Upserted {n} rows")
+    st.cache_data.clear()
 
 if st.sidebar.button("Fetch Forecasts (Open-Meteo)"):
     with st.spinner("Fetching Open-Meteo data..."):
         n = fetch_forecasts(start_date.isoformat(), end_date.isoformat())
     st.sidebar.success(f"Upserted {n} rows")
+    st.cache_data.clear()
 
 if st.sidebar.button("Fetch Markets (Polymarket)"):
     with st.spinner("Fetching Polymarket data..."):
         n = fetch_markets()
     st.sidebar.success(f"Upserted {n} markets")
+    st.cache_data.clear()
 
 # ---------------------------------------------------------------------------
 # Helper: cached data loaders
