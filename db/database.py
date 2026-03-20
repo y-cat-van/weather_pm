@@ -48,7 +48,6 @@ def init_db() -> None:
         conn.execute(_CREATE_ACTUAL_TEMPS)
         conn.execute(_CREATE_FORECAST_TEMPS)
         conn.execute(_CREATE_MARKETS)
-        conn.commit()
 
 
 def get_connection() -> sqlite3.Connection:
@@ -68,11 +67,9 @@ def execute(sql: str, params: tuple = ()) -> None:
     """Execute a single DML statement and commit."""
     with get_connection() as conn:
         conn.execute(sql, params)
-        conn.commit()
 
 
 def executemany(sql: str, rows) -> None:
     """Execute a DML statement for multiple rows and commit."""
     with get_connection() as conn:
         conn.executemany(sql, rows)
-        conn.commit()
