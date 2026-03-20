@@ -256,69 +256,77 @@ elif page == "Backtest Results":
 elif page == "Current Signals":
     st.title("Current Signals")
 
-    open_markets = query_df(
-        "SELECT * FROM markets WHERE resolved = 0 ORDER BY target_date"
-    )
+    @st.cache_data
+    def load_signals():
+        open_markets = query_df(
+            "SELECT * FROM markets WHERE resolved = 0 ORDER BY target_date"
+        )
+        if open_markets.empty:
+            return open_markets, pd.DataFrame()
+
+        # Fetch all forecasts for open market target dates in one query
+        # (smallest lead_days = most recently issued forecast)
+        forecasts = query_df(
+            """
+            SELECT target_date, lead_days, max_temp_c
+            FROM forecast_temps
+            WHERE target_date IN (
+                SELECT DISTINCT target_date FROM markets WHERE resolved = 0
+            )
+            ORDER BY target_date, lead_days ASC
+            """
+        )
+        # Keep only the best (smallest lead_days) forecast per target_date
+        best_forecasts = forecasts.drop_duplicates(subset=["target_date"], keep="first")
+        return open_markets, best_forecasts
+
+    open_markets, best_forecasts = load_signals()
 
     if open_markets.empty:
         st.info("No open markets found.")
     else:
+        forecast_map = {}
+        if not best_forecasts.empty:
+            for _, fr in best_forecasts.iterrows():
+                forecast_map[fr["target_date"]] = fr
+
         rows = []
         for _, market in open_markets.iterrows():
             target_date_str = market["target_date"]
+            fr = forecast_map.get(target_date_str)
 
-            forecast_row = query_df(
-                """
-                SELECT target_date, lead_days, max_temp_c
-                FROM forecast_temps
-                WHERE target_date = ?
-                ORDER BY lead_days ASC
-                LIMIT 1
-                """,
-                (target_date_str,),
-            )
-
-            if forecast_row.empty:
-                rows.append(
-                    {
-                        "title": market.get("title", ""),
-                        "target_date": target_date_str,
-                        "lower_bound": market.get("lower_bound"),
-                        "upper_bound": market.get("upper_bound"),
-                        "forecast_temp": None,
-                        "lead_days": None,
-                        "prediction": "N/A",
-                        "close_price": market.get("close_price"),
-                    }
-                )
+            if fr is None:
+                rows.append({
+                    "title": market.get("title", ""),
+                    "target_date": target_date_str,
+                    "lower_bound": market.get("lower_bound"),
+                    "upper_bound": market.get("upper_bound"),
+                    "forecast_temp": None,
+                    "lead_days": None,
+                    "prediction": "N/A",
+                    "close_price": market.get("close_price"),
+                })
             else:
-                fr = forecast_row.iloc[0]
                 forecast_temp = fr["max_temp_c"]
                 lead_days = fr["lead_days"]
                 lower = market.get("lower_bound")
                 upper = market.get("upper_bound")
-
                 try:
-                    lower_f = float(lower)
-                    upper_f = float(upper)
-                    forecast_f = float(forecast_temp)
-                    in_bounds = lower_f <= forecast_f <= upper_f
+                    in_bounds = float(lower) <= float(forecast_temp) <= float(upper)
                     prediction = "YES" if in_bounds else "NO"
                 except (TypeError, ValueError):
                     prediction = "N/A"
 
-                rows.append(
-                    {
-                        "title": market.get("title", ""),
-                        "target_date": target_date_str,
-                        "lower_bound": lower,
-                        "upper_bound": upper,
-                        "forecast_temp": forecast_temp,
-                        "lead_days": lead_days,
-                        "prediction": prediction,
-                        "close_price": market.get("close_price"),
-                    }
-                )
+                rows.append({
+                    "title": market.get("title", ""),
+                    "target_date": target_date_str,
+                    "lower_bound": lower,
+                    "upper_bound": upper,
+                    "forecast_temp": forecast_temp,
+                    "lead_days": lead_days,
+                    "prediction": prediction,
+                    "close_price": market.get("close_price"),
+                })
 
         signals_df = pd.DataFrame(rows)
         st.dataframe(signals_df, use_container_width=True)
