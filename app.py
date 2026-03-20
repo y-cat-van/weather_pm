@@ -14,7 +14,9 @@ from db.database import init_db, query_df
 # Bootstrap
 # ---------------------------------------------------------------------------
 st.set_page_config(page_title="Weather PM", layout="wide")
-init_db()
+if "db_initialised" not in st.session_state:
+    init_db()
+    st.session_state["db_initialised"] = True
 
 # ---------------------------------------------------------------------------
 # Sidebar
@@ -56,7 +58,7 @@ def load_actual_temps(start: str, end: str) -> pd.DataFrame:
 
 
 @st.cache_data
-def load_forecast_temps(start: str, end: str, lead_days_filter: list) -> pd.DataFrame:
+def load_forecast_temps(start: str, end: str, lead_days_filter: tuple) -> pd.DataFrame:
     df = query_df(
         "SELECT * FROM forecast_temps WHERE target_date BETWEEN ? AND ? ORDER BY target_date, lead_days",
         (start, end),
@@ -107,6 +109,31 @@ def load_backtests() -> list:
     return run_all_backtests()
 
 
+@st.cache_data
+def load_signals():
+    open_markets = query_df(
+        "SELECT * FROM markets WHERE resolved = 0 ORDER BY target_date"
+    )
+    if open_markets.empty:
+        return open_markets, pd.DataFrame()
+
+    # Fetch all forecasts for open market target dates in one query
+    # (smallest lead_days = most recently issued forecast)
+    forecasts = query_df(
+        """
+        SELECT target_date, lead_days, max_temp_c
+        FROM forecast_temps
+        WHERE target_date IN (
+            SELECT DISTINCT target_date FROM markets WHERE resolved = 0
+        )
+        ORDER BY target_date, lead_days ASC
+        """
+    )
+    # Keep only the best (smallest lead_days) forecast per target_date
+    best_forecasts = forecasts.drop_duplicates(subset=["target_date"], keep="first")
+    return open_markets, best_forecasts
+
+
 # ---------------------------------------------------------------------------
 # Page 1: Data Overview
 # ---------------------------------------------------------------------------
@@ -138,7 +165,7 @@ if page == "Data Overview":
         all_lead = [1, 2, 3, 5, 7]
         selected_lead = st.multiselect("Lead days", options=all_lead, default=all_lead)
 
-    forecast_df = load_forecast_temps(ft_start.isoformat(), ft_end.isoformat(), selected_lead)
+    forecast_df = load_forecast_temps(ft_start.isoformat(), ft_end.isoformat(), tuple(selected_lead))
     st.write(f"Rows: {len(forecast_df)}")
     st.dataframe(forecast_df, use_container_width=True)
 
@@ -255,30 +282,6 @@ elif page == "Backtest Results":
 # ---------------------------------------------------------------------------
 elif page == "Current Signals":
     st.title("Current Signals")
-
-    @st.cache_data
-    def load_signals():
-        open_markets = query_df(
-            "SELECT * FROM markets WHERE resolved = 0 ORDER BY target_date"
-        )
-        if open_markets.empty:
-            return open_markets, pd.DataFrame()
-
-        # Fetch all forecasts for open market target dates in one query
-        # (smallest lead_days = most recently issued forecast)
-        forecasts = query_df(
-            """
-            SELECT target_date, lead_days, max_temp_c
-            FROM forecast_temps
-            WHERE target_date IN (
-                SELECT DISTINCT target_date FROM markets WHERE resolved = 0
-            )
-            ORDER BY target_date, lead_days ASC
-            """
-        )
-        # Keep only the best (smallest lead_days) forecast per target_date
-        best_forecasts = forecasts.drop_duplicates(subset=["target_date"], keep="first")
-        return open_markets, best_forecasts
 
     open_markets, best_forecasts = load_signals()
 
