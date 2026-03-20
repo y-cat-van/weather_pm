@@ -78,7 +78,7 @@ def run_backtest(lead_days: int) -> dict:
         outcome: int = int(market["outcome"])
 
         # Guard against degenerate prices that would cause division by zero.
-        if close_price <= 0 or close_price >= 1:
+        if close_price <= 0:
             continue
 
         prediction = "YES" if lower <= forecast_temp <= upper else "NO"
