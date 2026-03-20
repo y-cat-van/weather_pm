@@ -25,7 +25,7 @@ def _fetch_single_forecast(forecast_date: date, target_date: date) -> float | No
         "longitude": LONDON_LON,
         "daily": "temperature_2m_max",
         "start_date": fd_str,
-        "end_date": fd_str,
+        "end_date": target_date.isoformat(),
         "timezone": "UTC",
     }
 
