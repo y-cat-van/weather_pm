@@ -13,7 +13,6 @@ def run_backtest(lead_days: int) -> dict:
       3. Simulate a $100 bet on the prediction at the market close_price.
       4. Return summary metrics and per-trade details.
     """
-    init_db()
 
     markets_df = query_df(
         """
@@ -78,7 +77,8 @@ def run_backtest(lead_days: int) -> dict:
         outcome: int = int(market["outcome"])
 
         # Guard against degenerate prices that would cause division by zero.
-        if close_price <= 0:
+        no_price = 1.0 - close_price
+        if close_price <= 0 or no_price <= 0:
             continue
 
         prediction = "YES" if lower <= forecast_temp <= upper else "NO"
@@ -91,7 +91,6 @@ def run_backtest(lead_days: int) -> dict:
             pnl = (100.0 / close_price - 100.0) if outcome == 1 else -100.0
         else:
             # Bet $100 on NO at price (1 - close_price).
-            no_price = 1.0 - close_price
             pnl = (100.0 / no_price - 100.0) if outcome == 0 else -100.0
 
         trades.append(
@@ -136,4 +135,5 @@ def run_backtest(lead_days: int) -> dict:
 
 def run_all_backtests() -> list[dict]:
     """Run backtest for lead_days in [1, 2, 3, 5, 7] and return list of summary dicts."""
+    init_db()
     return [run_backtest(n) for n in [1, 2, 3, 5, 7]]
