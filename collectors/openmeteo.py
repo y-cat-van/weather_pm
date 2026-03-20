@@ -13,19 +13,23 @@ logger = logging.getLogger(__name__)
 OPENMETEO_URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
 LONDON_LAT = 51.5074
 LONDON_LON = -0.1278
-LEAD_DAYS_RANGE = range(1, 8)  # 1..7 inclusive
+MAX_LEAD_DAYS = 7
 SLEEP_BETWEEN_REQUESTS = 0.1
 
 
-def _fetch_single_forecast(forecast_date: date, target_date: date) -> float | None:
-    """Fetch the forecast issued on forecast_date for target_date. Returns max_temp_c or None."""
+def _fetch_forecast_window(forecast_date: date) -> dict[str, float]:
+    """
+    Fetch the forecast issued on forecast_date for the next MAX_LEAD_DAYS days.
+    Returns {target_date_iso: max_temp_c} for all days in the window.
+    """
     fd_str = forecast_date.isoformat()
+    end_str = (forecast_date + timedelta(days=MAX_LEAD_DAYS)).isoformat()
     params = {
         "latitude": LONDON_LAT,
         "longitude": LONDON_LON,
         "daily": "temperature_2m_max",
         "start_date": fd_str,
-        "end_date": target_date.isoformat(),
+        "end_date": end_str,
         "timezone": "UTC",
     }
 
@@ -33,7 +37,7 @@ def _fetch_single_forecast(forecast_date: date, target_date: date) -> float | No
         resp = requests.get(OPENMETEO_URL, params=params, timeout=30)
     except requests.RequestException as exc:
         logger.warning("Open-Meteo request error for forecast_date=%s: %s", fd_str, exc)
-        return None
+        return {}
 
     if not resp.ok:
         logger.warning(
@@ -42,26 +46,17 @@ def _fetch_single_forecast(forecast_date: date, target_date: date) -> float | No
             fd_str,
             resp.text[:200],
         )
-        return None
+        return {}
 
     data = resp.json()
     times = data.get("daily", {}).get("time", [])
     temps = data.get("daily", {}).get("temperature_2m_max", [])
 
-    target_str = target_date.isoformat()
-    # The forecast issued on forecast_date covers multiple future days.
-    # We need the value for target_date.
-    if target_str in times:
-        idx = times.index(target_str)
-        val = temps[idx]
-        return float(val) if val is not None else None
-
-    # If the target_date is not within the forecast window (shouldn't happen for 7-day
-    # lead), return None.
-    logger.warning(
-        "target_date %s not found in forecast issued on %s", target_str, fd_str
-    )
-    return None
+    return {
+        t: float(v)
+        for t, v in zip(times, temps)
+        if v is not None
+    }
 
 
 def fetch_forecasts(start_date: str, end_date: str) -> int:
@@ -71,18 +66,36 @@ def fetch_forecasts(start_date: str, end_date: str) -> int:
     start = date.fromisoformat(start_date)
     end = date.fromisoformat(end_date)
 
+    # For each unique forecast_date (= target_date - lead for lead in 1..MAX_LEAD_DAYS),
+    # make one API call covering all target days in its window.  This is O(N) calls
+    # instead of O(N * MAX_LEAD_DAYS).
+    forecast_dates = sorted({
+        current - timedelta(days=lead)
+        for current in (start + timedelta(days=i) for i in range((end - start).days + 1))
+        for lead in range(1, MAX_LEAD_DAYS + 1)
+    })
+
     rows = []
-    current = start
-    while current <= end:
-        for lead in LEAD_DAYS_RANGE:
-            forecast_date = current - timedelta(days=lead)
-            max_temp_c = _fetch_single_forecast(forecast_date, current)
-            if max_temp_c is not None:
-                rows.append(
-                    (forecast_date.isoformat(), current.isoformat(), lead, max_temp_c)
-                )
+    for forecast_date in forecast_dates:
+        window = _fetch_forecast_window(forecast_date)
+        if not window:
             time.sleep(SLEEP_BETWEEN_REQUESTS)
-        current += timedelta(days=1)
+            continue
+
+        current = start
+        while current <= end:
+            target_str = current.isoformat()
+            lead = (current - forecast_date).days
+            if 1 <= lead <= MAX_LEAD_DAYS and target_str in window:
+                rows.append((
+                    forecast_date.isoformat(),
+                    target_str,
+                    lead,
+                    window[target_str],
+                ))
+            current += timedelta(days=1)
+
+        time.sleep(SLEEP_BETWEEN_REQUESTS)
 
     if rows:
         executemany(

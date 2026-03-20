@@ -37,9 +37,7 @@ def fetch_asos(start_date: str, end_date: str) -> int:
     }
 
     resp = requests.get(ASOS_URL, params=params, timeout=60)
-    if not resp.ok:
-        logger.warning("ASOS request failed: %s %s", resp.status_code, resp.text[:200])
-        resp.raise_for_status()
+    resp.raise_for_status()
 
     # The API may return comment lines starting with '#'; skip them
     lines = [ln for ln in resp.text.splitlines() if not ln.startswith("#")]
