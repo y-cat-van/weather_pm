@@ -6,7 +6,7 @@ import streamlit as st
 
 from backtester.engine import run_all_backtests
 from collectors.asos import fetch_asos
-from collectors.openmeteo import fetch_forecasts
+from collectors.openmeteo import fetch_today_forecasts, fetch_historical_forecasts
 from collectors.polymarket import fetch_markets
 from db.database import init_db, query_df
 
@@ -36,16 +36,22 @@ if st.sidebar.button("Fetch Actual Temps (ASOS)"):
     st.sidebar.success(f"Upserted {n} rows")
     st.cache_data.clear()
 
-if st.sidebar.button("Fetch Forecasts (Open-Meteo)"):
+if st.sidebar.button("Collect Today's Forecasts (Open-Meteo)"):
     with st.spinner("Fetching Open-Meteo data..."):
-        n = fetch_forecasts(start_date.isoformat(), end_date.isoformat())
-    st.sidebar.success(f"Upserted {n} rows")
+        n = fetch_today_forecasts()
+    st.sidebar.success(f"Inserted {n} rows")
     st.cache_data.clear()
 
 if st.sidebar.button("Fetch Markets (Polymarket)"):
     with st.spinner("Fetching Polymarket data..."):
         n = fetch_markets()
     st.sidebar.success(f"Upserted {n} markets")
+    st.cache_data.clear()
+
+if st.sidebar.button("Backfill Forecasts (Previous Runs)"):
+    with st.spinner("Backfilling historical forecasts (lead 1–5d)..."):
+        n = fetch_historical_forecasts(start_date.isoformat(), end_date.isoformat())
+    st.sidebar.success(f"Inserted {n} rows (lead 1–5d)")
     st.cache_data.clear()
 
 # ---------------------------------------------------------------------------

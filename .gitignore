@@ -1,4 +1,9 @@
 .venv/
 data/weather_pm.db
+data/*.log
+data_ analyze/
 __pycache__/
 *.pyc
+*.DS_Store
+.gstack/
+.claude/
