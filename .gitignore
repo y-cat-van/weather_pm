@@ -7,3 +7,5 @@ __pycache__/
 *.DS_Store
 .gstack/
 .claude/
+kb/temp/
+.playwright-mcp/

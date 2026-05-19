@@ -11,8 +11,8 @@ logger = logging.getLogger(__name__)
 
 OPENMETEO_URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
 PREVIOUS_RUNS_URL = "https://previous-runs-api.open-meteo.com/v1/forecast"
-LONDON_LAT = 51.5074
-LONDON_LON = -0.1278
+LONDON_LAT = 51.505   # EGLC London City Airport (East London, positive longitude)
+LONDON_LON = 0.055    # matches Polymarket settlement station
 MAX_LEAD_DAYS = 7
 BACKFILL_LEAD_DAYS = [1, 2, 3, 5]   # lead_days=7 not supported by Previous Runs API
 BACKFILL_CHUNK_DAYS = 90             # days per API request to keep payloads manageable
