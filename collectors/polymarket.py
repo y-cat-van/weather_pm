@@ -11,10 +11,10 @@ from db.database import init_db, executemany
 
 logger = logging.getLogger(__name__)
 
-GAMMA_URL = "https://gamma-api.polymarket.com/markets"
-PAGE_SIZE = 100
+GAMMA_SEARCH_URL = "https://gamma-api.polymarket.com/public-search"
+PAGE_SIZE = 50
 
-# Regex patterns for parsing dates and bounds from titles
+# Regex patterns for parsing dates from event titles
 _DATE_ISO_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
 _DATE_WORDS_RE = re.compile(
     r"\b(January|February|March|April|May|June|July|August|September|October|November|December)"
@@ -28,26 +28,20 @@ _MONTH_MAP = {
     "september": 9, "october": 10, "november": 11, "december": 12,
 }
 
-# Bound extraction patterns (order matters — try most specific first)
-_BETWEEN_RE = re.compile(
-    r"between\s+([-\d.]+)\s*(?:and|&)\s*([-\d.]+)", re.IGNORECASE
-)
-_ABOVE_GT_RE = re.compile(
-    r"(?:above|over|greater than|>)\s*([-\d.]+)\s*(?:°C|degrees?|C)?",
-    re.IGNORECASE,
-)
-_BELOW_LT_RE = re.compile(
-    r"(?:below|under|less than|<)\s*([-\d.]+)\s*(?:°C|degrees?|C)?",
-    re.IGNORECASE,
-)
-_RANGE_DASH_RE = re.compile(r"([-\d.]+)\s*[-–]\s*([-\d.]+)\s*°?C")
-_GT_SYMBOL_RE = re.compile(r">\s*([-\d.]+)")
-_LT_SYMBOL_RE = re.compile(r"<\s*([-\d.]+)")
+# Bound extraction patterns for groupItemTitle (order matters — most specific first)
+_RANGE_DASH_RE = re.compile(r"^([-\d.]+)\s*[-–]\s*([-\d.]+)\s*\xb0?([CF])?", re.IGNORECASE)
+_OR_BELOW_RE = re.compile(r"^([-\d.]+)\s*\xb0?([CF])?\s+or\s+below", re.IGNORECASE)
+_OR_HIGHER_RE = re.compile(r"^([-\d.]+)\s*\xb0?([CF])?\s+or\s+(?:higher|above)", re.IGNORECASE)
+_SINGLE_VAL_RE = re.compile(r"^([-\d.]+)\s*\xb0?([CF])?$", re.IGNORECASE)
 
 
-def _is_london_temp_market(title: str) -> bool:
+def _f_to_c(f: float) -> float:
+    return round((f - 32) * 5 / 9, 1)
+
+
+def _is_london_temp_event(title: str) -> bool:
     t = title.lower()
-    return "london" in t and any(k in t for k in ("temperature", "°c", "degrees"))
+    return "london" in t and "temperature" in t
 
 
 def _parse_target_date(title: str, start_date: str | None, end_date: str | None) -> str | None:
@@ -69,17 +63,15 @@ def _parse_target_date(title: str, start_date: str | None, end_date: str | None)
             except ValueError:
                 pass
         else:
-            # Try current year, then next year
             for yr in (datetime.now().year, datetime.now().year + 1):
                 try:
                     return datetime(yr, month, day).date().isoformat()
                 except ValueError:
                     continue
 
-    # Fallback to API dates
-    for d in (start_date, end_date):
+    # Fallback to API dates (prefer endDate for target date)
+    for d in (end_date, start_date):
         if d:
-            # Truncate to date if it's a full datetime string
             try:
                 return datetime.fromisoformat(d.replace("Z", "+00:00")).date().isoformat()
             except ValueError:
@@ -87,65 +79,72 @@ def _parse_target_date(title: str, start_date: str | None, end_date: str | None)
     return None
 
 
-def _parse_bounds(title: str) -> tuple[float | None, float | None]:
-    """Return (lower_bound, upper_bound) parsed from title, or (None, None)."""
-    # "between X and Y"
-    m = _BETWEEN_RE.search(title)
-    if m:
-        return float(m.group(1)), float(m.group(2))
+def _parse_bounds(group_title: str) -> tuple[float | None, float | None]:
+    """Parse (lower_bound, upper_bound) from groupItemTitle like '18\xb0C', '16-17\xb0C', '16\xb0C or below'.
 
-    # "X-Y°C" range dash
-    m = _RANGE_DASH_RE.search(title)
-    if m:
-        return float(m.group(1)), float(m.group(2))
+    Converts Fahrenheit values to Celsius automatically.
+    """
+    t = group_title.strip()
 
-    # "above/over/> X"
-    m = _ABOVE_GT_RE.search(title) or _GT_SYMBOL_RE.search(title)
+    # "X-Y\xb0C" or "X-Y\xb0F" range
+    m = _RANGE_DASH_RE.match(t)
     if m:
-        return float(m.group(1)), None
+        lo, hi = float(m.group(1)), float(m.group(2))
+        unit = (m.group(3) or "C").upper()
+        if unit == "F":
+            return _f_to_c(lo), _f_to_c(hi)
+        return lo, hi
 
-    # "below/under/< X"
-    m = _BELOW_LT_RE.search(title) or _LT_SYMBOL_RE.search(title)
+    # "X\xb0C or below" / "X\xb0F or below"
+    m = _OR_BELOW_RE.match(t)
     if m:
-        return None, float(m.group(1))
+        val = float(m.group(1))
+        unit = (m.group(2) or "C").upper()
+        upper = _f_to_c(val) if unit == "F" else val
+        return None, upper
+
+    # "X\xb0C or higher" / "X\xb0F or higher"
+    m = _OR_HIGHER_RE.match(t)
+    if m:
+        val = float(m.group(1))
+        unit = (m.group(2) or "C").upper()
+        lower = _f_to_c(val) if unit == "F" else val
+        return lower, None
+
+    # Single value "18\xb0C" or "18\xb0F"
+    m = _SINGLE_VAL_RE.match(t)
+    if m:
+        val = float(m.group(1))
+        unit = (m.group(2) or "C").upper()
+        converted = _f_to_c(val) if unit == "F" else val
+        return converted, converted
 
     return None, None
 
 
 def _parse_outcome(market: dict) -> int | None:
-    """Return 1 (Yes won), 0 (No won), or None (unresolved/unknown)."""
-    if not market.get("resolved"):
+    """Return 1 (Yes won), 0 (No won), or None (unresolved/unknown).
+
+    negRisk markets settle with outcomePrices exactly ["1","0"] (Yes won) or ["0","1"] (No won).
+    """
+    if market.get("umaResolutionStatus") != "resolved":
         return None
 
-    outcomes_raw = market.get("outcomes")
     outcome_prices_raw = market.get("outcomePrices")
-
-    if not outcomes_raw or not outcome_prices_raw:
+    if not outcome_prices_raw:
         return None
 
     try:
-        outcomes = json.loads(outcomes_raw) if isinstance(outcomes_raw, str) else outcomes_raw
         prices = json.loads(outcome_prices_raw) if isinstance(outcome_prices_raw, str) else outcome_prices_raw
-    except (json.JSONDecodeError, TypeError):
-        return None
-
-    try:
-        # Find 'Yes' outcome
-        yes_idx = next(
-            (i for i, o in enumerate(outcomes) if str(o).lower() == "yes"), None
-        )
-        if yes_idx is not None and yes_idx < len(prices):
-            yes_price = float(prices[yes_idx])
-            if yes_price >= 0.99:
-                return 1
-            no_idx = next(
-                (i for i, o in enumerate(outcomes) if str(o).lower() == "no"), None
-            )
-            if no_idx is not None and no_idx < len(prices):
-                no_price = float(prices[no_idx])
-                if no_price >= 0.99:
-                    return 0
-    except (ValueError, TypeError, StopIteration):
+        if not prices:
+            return None
+        yes_price = float(prices[0])
+        if yes_price >= 0.99:
+            return 1
+        no_price = float(prices[1]) if len(prices) > 1 else 0.0
+        if no_price >= 0.99:
+            return 0
+    except (json.JSONDecodeError, ValueError, TypeError, IndexError):
         pass
 
     return None
@@ -177,76 +176,75 @@ def fetch_markets() -> int:
     """Fetch London temperature markets from Polymarket and upsert into markets. Returns row count."""
     init_db()
 
-    all_markets: list[dict] = []
-
-    # Fetch both active (open) and inactive (resolved/closed) markets.
-    # Two passes are needed because the Gamma API's `active` param is exclusive.
-    for active_flag in ("true", "false"):
-        offset = 0
-        while True:
-            params = {
-                "limit": PAGE_SIZE,
-                "offset": offset,
-                "order": "startDate",
-                "ascending": "false",
-                "active": active_flag,
-            }
-            try:
-                resp = requests.get(GAMMA_URL, params=params, timeout=30)
-            except requests.RequestException as exc:
-                logger.warning(
-                    "Polymarket request error (active=%s, offset=%d): %s",
-                    active_flag, offset, exc,
-                )
-                break
-
-            if not resp.ok:
-                logger.warning(
-                    "Polymarket HTTP %s (active=%s, offset=%d): %s",
-                    resp.status_code, active_flag, offset, resp.text[:200],
-                )
-                break
-
-            page = resp.json()
-            if not isinstance(page, list):
-                logger.warning("Unexpected Polymarket response type: %s", type(page))
-                break
-
-            all_markets.extend(page)
-            if len(page) < PAGE_SIZE:
-                break
-            offset += PAGE_SIZE
-
-    # Filter for London temperature markets
-    london_markets = [
-        m for m in all_markets
-        if _is_london_temp_market(m.get("question", "") or m.get("title", ""))
-    ]
-
     rows = []
-    for m in london_markets:
-        title = m.get("question") or m.get("title") or ""
-        market_id = str(m.get("id", ""))
-        target_date = _parse_target_date(
-            title, m.get("startDate"), m.get("endDate")
-        )
-        lower_bound, upper_bound = _parse_bounds(title)
-        close_price = _parse_close_price(m)
-        volume_usd = _parse_volume(m)
-        resolved = 1 if m.get("resolved") else 0
-        outcome = _parse_outcome(m)
+    page_num = 1
 
-        rows.append((
-            market_id,
-            title,
-            target_date,
-            lower_bound,
-            upper_bound,
-            close_price,
-            volume_usd,
-            resolved,
-            outcome,
-        ))
+    while True:
+        params = {
+            "q": "London temperature",
+            "limit_per_type": PAGE_SIZE,
+            "keep_closed_markets": 1,
+            "page": page_num,
+        }
+        try:
+            resp = requests.get(GAMMA_SEARCH_URL, params=params, timeout=30)
+        except requests.RequestException as exc:
+            logger.warning("Polymarket request error (page=%d): %s", page_num, exc)
+            break
+
+        if not resp.ok:
+            logger.warning(
+                "Polymarket HTTP %s (page=%d): %s",
+                resp.status_code, page_num, resp.text[:200],
+            )
+            break
+
+        data = resp.json()
+        if not isinstance(data, dict):
+            logger.warning("Unexpected Polymarket response type: %s", type(data))
+            break
+
+        events = data.get("events", [])
+
+        for event in events:
+            event_title = event.get("title", "")
+            if not _is_london_temp_event(event_title):
+                continue
+
+            target_date = _parse_target_date(
+                event_title,
+                event.get("startDate"),
+                event.get("endDate"),
+            )
+
+            for market in event.get("markets", []):
+                group_title = market.get("groupItemTitle") or ""
+                lower_bound, upper_bound = _parse_bounds(group_title)
+
+                resolved = 1 if (
+                    market.get("umaResolutionStatus") == "resolved" or market.get("closed")
+                ) else 0
+                outcome = _parse_outcome(market)
+                close_price = _parse_close_price(market)
+                volume_usd = _parse_volume(market)
+
+                title = market.get("question") or group_title
+
+                rows.append((
+                    str(market.get("id", "")),
+                    title,
+                    target_date,
+                    lower_bound,
+                    upper_bound,
+                    close_price,
+                    volume_usd,
+                    resolved,
+                    outcome,
+                ))
+
+        if not data.get("pagination", {}).get("hasMore"):
+            break
+        page_num += 1
 
     if rows:
         executemany(
